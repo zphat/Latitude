@@ -102,6 +102,9 @@ export async function activate({ services }) {
       ui.toast(message, true);
     }
   };
+  const playhead = $("#edit-playhead"), clock = $("#edit-time"), play = $("#edit-play"),
+    scrub = $("#edit-scrub"), seekState = $("#edit-seek-state");
+  let announcedFrame, lastPlaying;
   const preview = new Preview({
     canvas,
     project: () => p,
@@ -114,15 +117,18 @@ export async function activate({ services }) {
           ? `Mix · ${(20 * Math.log10(peak)).toFixed(1)} dBFS`
           : "Mix · silent";
     },
-    onStatus: (status) => { $("#edit-seek-state").textContent = status; canvas.setAttribute("aria-busy", String(!!status)); },
+    onStatus: (status, busy) => { seekState.textContent = status; canvas.setAttribute("aria-busy", String(busy)); },
     onTime: (t, playing) => {
-      if (document.activeElement !== $("#edit-time")) $("#edit-time").value = timecode(t, p.fps);
-      $("#edit-playhead").setAttribute("aria-valuenow", t.toFixed(3));
-      $("#edit-playhead").setAttribute("aria-valuemax", duration(p));
-      $("#edit-playhead").setAttribute("aria-valuetext", timecode(t, p.fps));
-      $("#edit-play").textContent = playing ? "Pause" : "Play";
-      $("#edit-scrub").value = t;
-      $("#edit-playhead").style.left = `${150 + t * zoom}px`;
+      const tc = timecode(t, p.fps);
+      if (announcedFrame !== tc) {
+        if (document.activeElement !== clock) clock.value = tc;
+        playhead.setAttribute("aria-valuenow", t.toFixed(3));
+        playhead.setAttribute("aria-valuetext", tc);
+        announcedFrame = tc;
+      }
+      if (lastPlaying !== playing) { play.textContent = playing ? "Pause" : "Play"; lastPlaying = playing; }
+      scrub.value = t;
+      playhead.style.left = `${150 + t * zoom}px`;
       if (
         playing &&
         150 + t * zoom > timeline.scrollLeft + timeline.clientWidth - 40
@@ -232,6 +238,7 @@ export async function activate({ services }) {
     $("#edit-format").value = p.format;
     $("#edit-fps").value = p.fps;
     $("#edit-length").textContent = `/ ${time(duration(p))}`;
+    playhead.setAttribute("aria-valuemax", duration(p));
     $("#edit-scrub").max = duration(p) || 1;
     $("#edit-scrub").step = 1 / p.fps;
     $("#edit-empty").hidden = !!p.clips.length;

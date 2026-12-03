@@ -31,7 +31,7 @@
         /></label><span class="local-badge">LOCAL</span>
       </div>
       <div class="top-actions">
-        <span class="beta">DESKTOP BETA · 0.9.10</span
+        <span class="beta">DESKTOP BETA · 0.9.11</span
         ><button
           class="icon-button"
           id="help-button"
@@ -167,6 +167,7 @@
                 ><i id="camera-state">Off</i><span data-icon="chevron"></span>
               </button>
               <div class="source-spacer"></div>
+              <button class="button small compact-inspector-toggle" id="compact-inspector-toggle" popovertarget="inspector" aria-controls="inspector" title="Voice Studio, scene layers and source borders">Studio controls</button>
               <button class="text-button" id="layout-button">
                 Two-view layout</button
               ><button
@@ -191,6 +192,7 @@
               + Add source</button
             ><span id="editor-status">Click a source to move or resize</span>
             <div class="source-spacer"></div>
+              <button class="button small compact-inspector-toggle" id="compact-inspector-toggle" popovertarget="inspector" aria-controls="inspector" title="Voice Studio, scene layers and source borders">Studio controls</button>
             <button
               id="undo-edit"
               class="icon-button"
@@ -448,6 +450,11 @@
               Cancel export
             </button>
           </div>
+          <div id="take-filters" class="take-filters" hidden>
+            <label>Find a take<input id="take-search" type="search" placeholder="Name, date or marker…" autocomplete="off"></label>
+            <label>Show<select id="take-filter"><option value="all">All takes</option><option value="attention">Needs attention</option><option value="exports">Has an export</option></select></label>
+            <span id="take-count" role="status" class="fine-print"></span>
+          </div>
           <div id="takes-list" class="takes-list"></div>
         </section>
         <section class="page" id="page-settings">
@@ -638,6 +645,7 @@
       </main>
       <aside class="inspector" id="inspector">
         <div class="inspector-tabs">
+          <button class="compact-inspector-close" popovertarget="inspector" popovertargetaction="hide" aria-label="Close studio controls">Close</button>
           <button class="active" data-inspector-tab="voice">Voice Studio</button
           ><button data-inspector-tab="source">Scene layers</button>
         </div>

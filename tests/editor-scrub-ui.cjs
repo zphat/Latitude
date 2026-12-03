@@ -163,6 +163,20 @@ const binary = process.env.TAKE_FFMPEG || require("ffmpeg-static");
     for (const frame of [150, 15, 90]) {
       await page.fill("#edit-time", String(frame / 30)); await page.locator("#edit-time").press("Enter"); await expectFrame(frame);
     }
+    // The Latitude take has picture plus isolated stems. Paused scrubbing
+    // must not open/seek those sound files. Play still starts them at the cut.
+    const audioReaders = () => page.evaluate(() => {
+      const { project,preview } = window.__editor;
+      return [...preview.items].filter(([id])=>project.clips.find(c=>c.id===id)?.kind==="audio").length;
+    });
+    assert.ok(await page.evaluate(()=>window.__editor.project.clips.some(c=>c.kind==="audio")));
+    assert.equal(await audioReaders(),0);
+    await page.fill("#edit-time","2");await page.locator("#edit-time").press("Enter");await expectFrame(60);
+    await page.click("#edit-play");
+    await page.waitForFunction(()=>[...window.__editor.preview.items].some(([id,v])=>window.__editor.project.clips.find(c=>c.id===id)?.kind==="audio" && !v.el.paused && v.el.currentTime>=2 && Math.abs(v.el.currentTime-window.__editor.preview.time)<.22));
+    await page.click("#edit-play");
+    await page.fill("#edit-time","1");await page.locator("#edit-time").press("Enter");await expectFrame(30);
+    assert.equal(await audioReaders(),0);
     assert.deepEqual(await fs.readFile(path.join(take.dir, "capture.mkv")), await fs.readFile(original), "Indexing never alters the original");
     await page.selectOption("#edit-format", "compact");
     await page.click("#edit-export"); await page.selectOption("#edit-export-quality", "small"); await page.click("#edit-export-confirm");

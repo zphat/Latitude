@@ -119,6 +119,34 @@ const ffmpeg = process.env.TAKE_FFMPEG || require("ffmpeg-static");
     assert.equal(exported.exports[0].report.targetLUFS, -18);
     assert.equal(exported.exports[0].report.embeddedAudioTracks, 3);
 
+    // Record a real interrupted second session. Its only surviving voice is a
+    // raw sample fixture; preview/filter interaction must never open or alter it.
+    const damaged = await store.begin({name:"Café guest",sampleRate:48000,audioBitDepth:24,voice1:true,keepRaw:false});
+    await store.append(damaged.id,"voice1",new Float32Array(4800).fill(.25).buffer);
+    await store.event(damaged.id,{type:"marker",time:.05,label:"Pineapple intro"});
+    await store.end({error:"Picture capture interrupted."});
+    await fs.unlink(path.join(damaged.dir,"mix.wav"));
+    await page.click("#refresh-takes");
+    const attention = page.locator(".take-card").filter({has:page.locator(`[data-check-take="${damaged.id}"]`)});
+    await attention.waitFor();
+    await page.fill("#take-search","cafe pineapple");
+    assert.equal(await page.locator(".take-card").count(),1);
+    await page.selectOption("#take-filter","exports");
+    await page.getByRole("button",{name:"Clear filters"}).click();
+    await page.selectOption("#take-filter","attention");
+    assert.equal(await page.locator(".take-card").count(),1);
+    await attention.locator("[data-check-take]").click();
+    await page.getByRole("button",{name:"Save WAV copy of Voice 1",exact:true}).waitFor();
+    assert.match(await page.locator("#take-check").innerText(),/File missing/);
+    assert.equal(await page.locator("#take-check [data-recover-track=mix]").count(),0);
+    await page.screenshot({path:path.join(shots,"take-file-check-960.png")});
+    await page.getByRole("button",{name:"Save WAV copy of Voice 1",exact:true}).click();
+    await page.getByText("WAV copy saved in Recovered audio: Voice 1.wav",{exact:true}).waitFor();
+    assert.deepEqual(await fs.readFile(path.join(damaged.dir,"Recovered audio","Voice 1.wav")),await fs.readFile(path.join(damaged.dir,"voice1.wav")));
+    assert.equal((await store.resolve(damaged.id)).status,"interrupted");
+    await page.selectOption("#take-filter","all");
+    await page.screenshot({path:path.join(shots,"takes-search-recovery-960.png")});
+
     await page.click('[data-view="studio"]');
     await page.setViewportSize({ width: 960, height: 640 });
     await page.fill("#studio-session-name", "");

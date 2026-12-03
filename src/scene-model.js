@@ -1,4 +1,5 @@
 import { bounded, rect, cameraRect } from "./design.js";
+import { borderSettings } from "./source-border.js";
 export const SCENE_IDS = ["present", "camera", "split", "screen", "break"];
 export const FONTS = ["Inter", "Arial", "Georgia", "Verdana", "monospace"];
 export const color = (v, f = "#d1ff4a") =>
@@ -10,7 +11,9 @@ export function layer(v = {}) {
   const type = ["video", "text", "image", "color"].includes(v.type)
     ? v.type
     : "video";
+  const border = borderSettings(v.border);
   return {
+    ...(border ? { border } : {}),
     id: /^[\w-]{1,80}$/.test(v.id || "") ? v.id : uid(),
     type,
     name:

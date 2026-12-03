@@ -145,7 +145,7 @@ export class Preview {
     const p = this.project();
     this.time = Math.max(0, Math.min(duration(p), frame(time, p.fps)));
     this.presentedTime = null;
-    this.onStatus?.("Seeking frame…");
+    this.status("Seeking frame…", true);
     this.anchor = performance.now() - this.time * 1000;
     this.scheduleDraw();
     this.onTime?.(this.time, this.playing);
@@ -156,6 +156,11 @@ export class Preview {
       this.drawRaf = null;
       this.draw();
     });
+  }
+  status(message, busy) {
+    if (this.statusText === message && this.statusBusy === busy) return;
+    this.statusText = message; this.statusBusy = busy;
+    this.onStatus?.(message, busy);
   }
   // One in-flight seek per decoder. Pointer moves replace the desired position;
   // completing an older seek redraws only the newest requested frame.
@@ -238,55 +243,54 @@ export class Preview {
         el.muted = true;
         for (const event of ["seeked", "loadedmetadata", "loadeddata", "canplay"])
           listen(el, event, redraw);
-        listen(el, "error", () =>
-          this.onError(
-            `“${a.name}” needs a compatible preview. Select it in Media and choose Make preview; export still uses the original.`,
-          ),
-        );
       } else listen(el, "load", redraw);
+      listen(el, "error", () => {
+        item.failed = true;
+        this.onError(`“${a.name}” couldn't be previewed. Select it in Media to relink it or make a compatible preview.`);
+        redraw();
+      });
       el.src =
         c.kind === "video" && !t.hidden
           ? a.videoUrl || a.url
           : c.kind === "audio" || t.hidden
             ? a.audioUrls?.[c.audio] || a.url
             : a.url;
-      if (c.kind === "video" && c.audio > 0 && !t.hidden) {
-        el.muted = true;
-        if (a.audioUrls?.[c.audio]) {
-          item.alt = new Audio(a.audioUrls[c.audio]);
-          item.alt.preload = "auto";
-          item.alt.muted = true;
-          for (const event of ["seeked", "loadedmetadata", "loadeddata"])
-            listen(item.alt, event, redraw);
-        }
-      }
       this.items.set(c.id, item);
+    }
+    // Scrubbing is silent. Open a selected alternate sound stream only on Play.
+    if (this.playing && c.kind === "video" && c.audio > 0 && !t.hidden && a.audioUrls?.[c.audio] && !item.alt) {
+      item.alt = new Audio();
+      item.alt.preload = "auto";
+      item.alt.muted = true;
+      const redraw = () => { if (!item.released) this.scheduleDraw(); };
+      for (const event of ["seeked", "loadedmetadata", "loadeddata"]) {
+        item.alt.addEventListener(event, redraw);
+        item.listeners.push(() => item.alt.removeEventListener(event, redraw));
+      }
+      item.alt.src = a.audioUrls[c.audio];
     }
     const sound = item.alt || item.el;
     if (
       c.kind !== "image" &&
-      this.limiter &&
+      this.playing && this.limiter &&
       !(c.audio > 0 && !a?.audioUrls?.[c.audio])
     ) {
       this.connect(item, sound);
       sound.muted = false;
     }
-    if (item.nodes) {
+    if (this.playing && item.nodes) {
       const [, high, body, presence, comp, gain, pan] = item.nodes;
       high.frequency.value = t.voice ? 80 : 5;
       body.gain.value = t.voice ? -2 : 0;
       presence.gain.value = t.voice ? 1.5 : 0;
       comp.threshold.value = t.voice ? -18 : 0;
       comp.ratio.value = t.voice ? 2.5 : 1;
-      gain.gain.setTargetAtTime(
-        c.mute || !audible(this.project(), t)
-          ? 0
-          : 10 ** ((c.gain + t.gain) / 20) *
-              envelope(c, this.time, true) *
-              (t.voice ? 1.3 : 1),
-        this.ctx.currentTime,
-        0.005,
-      );
+      const level = c.mute || !audible(this.project(), t) ? 0
+        : 10 ** ((c.gain + t.gain) / 20) * envelope(c, this.time, true) * (t.voice ? 1.3 : 1);
+      if (item.gainTarget !== level) {
+        gain.gain.setTargetAtTime(level, this.ctx.currentTime, 0.005);
+        item.gainTarget = level;
+      }
       pan.pan.value = t.pan;
     }
     return item;
@@ -306,7 +310,7 @@ export class Preview {
     // End is a valid cut boundary, but display the last picture instead of black.
     const viewTime = Math.min(this.time, Math.max(0, duration(p) - 1 / p.fps));
     const layers = [];
-    let waiting = false;
+    let waiting = false, unavailable = false;
     const active = p.clips
         .filter((c) => c.start <= viewTime + 1e-8 && c.start + c.duration > viewTime + 1e-8)
         .sort(
@@ -317,16 +321,17 @@ export class Preview {
       used = new Set();
     for (const c of active) {
       const t = p.tracks.find((t) => t.id === c.track);
-      if ((c.kind === "audio" || t.hidden) && (c.mute || !audible(p, t)))
+      if ((c.kind === "audio" || t.hidden) && (!this.playing || c.mute || !audible(p, t)))
         continue;
       let source;
       if (c.kind === "title") {
         if (t.hidden) continue;
         if (!this.fonts.has(c.font)) {
+          if (this.failedFonts?.has(c.font)) { unavailable = true; continue; }
           if (!this.loadingFonts?.has(c.font)) {
             this.loadingFonts ||= new Set(); this.loadingFonts.add(c.font);
             this.fonts.ensure(c.font).then(() => { if (!this.destroyed) { this.titles.clear(); this.scheduleDraw(); } })
-              .catch(() => { if (!this.destroyed) this.onError(`Could not load the bundled font ${c.font}. Reopen the editor or choose another font.`); });
+              .catch(() => { if (!this.destroyed) { (this.failedFonts ||= new Set()).add(c.font); this.onError(`Could not load the bundled font ${c.font}. Reopen the editor or choose another font.`); this.scheduleDraw(); } });
           }
           waiting = true; continue;
         }
@@ -351,14 +356,19 @@ export class Preview {
         source = cached.canvas;
       } else {
         const item = this.item(c, t);
-        if (!item) continue;
+        if (!item) { if (!t.hidden && c.kind !== "audio") unavailable = true; continue; }
         used.add(c.id);
-        for (const el of [item.el, item.alt]) {
-          if (!el || c.kind === "image") continue;
+        if (!t.hidden && c.kind !== "audio" && item.failed) unavailable = true;
+        if (c.kind === "image" && !item.failed && !item.el.naturalWidth) waiting = true;
+        for (const el of [item.el, this.playing ? item.alt : null]) {
+          if (!el || c.kind === "image" || (el === item.el && item.failed)) continue;
           // Matroska timestamps can round a frame boundary to milliseconds.
           // Avoid a quarter-project-frame bias: that selects a later source
           // frame when, for example, 60 fps footage is edited at 24 fps.
-          const offset = !this.playing && el.tagName === "VIDEO" ? 0.001 : 0;
+          // A decimal like 1.001 can truncate to 1.000999 in Chromium.
+          // Step a microsecond inside that millisecond, not a fraction of a
+          // project frame (which would cross real 60-fps source frames).
+          const offset = !this.playing && el.tagName === "VIDEO" ? 0.001001 : 0;
           const target = Math.max(0, Math.min(el.duration || Infinity,
             c.in + viewTime - c.start + offset));
           const ready = this.position(el, target, !this.playing);
@@ -377,7 +387,7 @@ export class Preview {
       if (c.kind === "audio" || t.hidden) continue;
       layers.push({ c, source });
     }
-    this.onStatus?.(waiting ? "Seeking frame…" : "");
+    this.status(waiting ? "Seeking frame…" : unavailable ? "Picture unavailable · check the media source" : "", waiting);
     if (!waiting) {
       ctx.fillStyle = p.background;
       ctx.fillRect(0, 0, w, h);
@@ -418,7 +428,7 @@ export class Preview {
       );
       ctx.restore();
       }
-      this.presentedTime = this.time;
+      this.presentedTime = unavailable ? null : this.time;
       this.onDraw?.();
     }
     // Prepare the next nearby cut, with a strict cap. No background decoding while idle.

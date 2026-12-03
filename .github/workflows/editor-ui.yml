@@ -1,7 +1,7 @@
 name: Native editor QA
 on:
   pull_request:
-    paths: ['src/mods/editor/**', 'tests/editor*', 'electron/editor*', '.github/workflows/editor-ui.yml', '.github/workflows/updater-live.yml', '.github/workflows/release.yml', '.github/workflows/linux.yml']
+    paths: ['src/mods/editor/**', 'src/scene-*.js', 'src/source-border.js', 'src/compositor.js', 'tests/source-borders*', 'tests/editor*', 'electron/editor*', '.github/workflows/editor-ui.yml', '.github/workflows/updater-live.yml', '.github/workflows/release.yml', '.github/workflows/linux.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -37,6 +37,7 @@ jobs:
           node tests/editor-mod-ui.cjs
           node tests/editor-scrub-ui.cjs
           node tests/editor-gestures-ui.cjs
+          node tests/source-borders-ui.cjs
       - name: Retain native editor screenshots, including failures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -47,6 +48,7 @@ jobs:
             ${{ runner.temp }}/latitude-edit-ui-*/shots/*.png
             ${{ runner.temp }}/latitude-scrub-ui-*/*.png
             ${{ runner.temp }}/latitude-gestures-ui-*/*.png
+            ${{ runner.temp }}/latitude-borders-ui-*/*.png
           if-no-files-found: ignore
           retention-days: 14
   live-updater:

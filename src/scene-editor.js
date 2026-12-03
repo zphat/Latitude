@@ -7,6 +7,7 @@ import {
   resizeBox,
   FONTS,
 } from "./scene-model.js";
+import { BORDER_STYLES, DEFAULT_BORDER } from "./source-border.js";
 import { importImage } from "./assets-store.js";
 export function installSceneEditor(api) {
   const {
@@ -63,6 +64,19 @@ export function installSceneEditor(api) {
     save();
     render();
   }
+  // The same controls dock on wide screens and become a keyboard-accessible
+  // native popover on a small monitor. Changing width never rebuilds a source.
+  const compact = matchMedia("(max-width: 1000px)");
+  const inspector = $("#inspector");
+  function dockInspector() {
+    if (compact.matches) inspector.setAttribute("popover","auto");
+    else {
+      if (inspector.matches(":popover-open")) inspector.hidePopover();
+      inspector.removeAttribute("popover");
+    }
+  }
+  dockInspector();
+  compact.addEventListener("change", dockInspector);
   function tab(name) {
     if ((name === "source") === pane.hidden) $("#inspector").scrollTop = 0;
     $("#voice-panel").hidden = name !== "voice";
@@ -126,8 +140,39 @@ export function installSceneEditor(api) {
           `<option value="${v}" ${v === value ? "selected" : ""}>${n}</option>`,
       )
       .join("");
+  function borderControls(l) {
+    const b=l.border || DEFAULT_BORDER;
+    return `<fieldset class="source-border"><legend>Source border</legend>
+      <label class="source-border-style">Style<select id="source-border-style">${opts(BORDER_STYLES,b.style)}</select></label>
+      <div id="source-border-controls" ${b.style === "off" ? "hidden" : ""}>
+        <div class="source-two"><label>Color<input type="color" id="source-border-color" value="${b.color}"></label>
+        <label id="source-border-accent-label" ${["double","gradient","orbit"].includes(b.style) ? "" : "hidden"}>Accent color<input type="color" id="source-border-accent" value="${b.accent}"></label></div>
+        <label>Thickness · <output id="source-border-value" for="source-border-width">${b.width}%</output><input type="range" id="source-border-width" aria-label="Border thickness" min=".25" max="8" step=".25" value="${b.width}"></label>
+        <p class="fine-print">${["video","image"].includes(l.type) ? "Thickness follows the shorter visible edge. Fit hugs the picture; Fill frames the whole box." : "Thickness follows the shorter edge of this layer’s box."}</p>
+      </div></fieldset>`;
+  }
+  function bindBorder(l) {
+    const select=$("#source-border-style"), fields=$("#source-border-controls"), accent=$("#source-border-accent-label");
+    const set=(key,value)=>{l.border={ ...(l.border || DEFAULT_BORDER), [key]:value };compositor.invalidate();};
+    select.onchange=()=>{
+      checkpoint();set("style",select.value);fields.hidden=select.value==="off";
+      accent.hidden=!["double","gradient","orbit"].includes(select.value);save();
+    };
+    for (const key of ["width","color","accent"]) {
+      const input=$("#source-border-"+key);
+      let editing=false;
+      const inputValue=()=>key==="width"?Number(input.value):input.value;
+      const change=()=>{
+        if(!editing){checkpoint();editing=true;}
+        set(key,inputValue());
+        if(key==="width")$("#source-border-value").textContent=input.value+"%";
+      };
+      input.oninput=change;
+      input.onchange=()=>{if(!editing)change(); editing=false;save();};
+    }
+  }
   function properties(l) {
-    return `<div class="source-property-heading"><span class="section-label">SELECTED SOURCE</span><span class="tag">${escape(l.type)}</span></div><label>Name<input id="source-name" value="${escape(l.name)}" maxlength="60"></label><div class="source-actions"><button class="button small" id="source-up">↑ Forward</button><button class="button small" id="source-down">↓ Back</button><button class="button small" id="source-duplicate">Duplicate</button></div>${
+    return `<div class="source-property-heading"><span class="section-label">SELECTED SOURCE</span><span class="tag">${escape(l.type)}</span></div><label>Name<input id="source-name" value="${escape(l.name)}" maxlength="60"></label><div class="source-actions"><button class="button small" id="source-up">↑ Forward</button><button class="button small" id="source-down">↓ Back</button><button class="button small" id="source-duplicate">Duplicate</button></div>${borderControls(l)}${
       l.type === "text"
         ? `<label>Text<textarea id="source-text" rows="3" maxlength="2000">${escape(l.text)}</textarea></label><div class="source-two"><label>Font<select id="source-font">${opts(
             FONTS.map((f) => [f, f]),
@@ -206,6 +251,7 @@ export function installSceneEditor(api) {
       ? properties(l)
       : '<div class="editor-empty"><h3>Everything has its place.</h3><p>Click a source in the preview or choose a layer above. Drag to move, grab a corner to resize.</p><p>Hold Alt to ignore snapping. Hold Shift while resizing to switch aspect lock.</p></div>';
     if (!l) return;
+    bindBorder(l);
     const bind = (id, key, read = (v) => v) => {
       $(id).onchange = (e) =>
         commit(() => {

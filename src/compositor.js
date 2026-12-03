@@ -1,3 +1,4 @@
+import { paintBorder, shapePath } from "./source-border.js";
 import { layout, cameraRect, cropPixels } from "./design.js";
 import { sceneDocuments } from "./scene-model.js";
 import { getAsset } from "./assets-store.js";
@@ -195,32 +196,28 @@ export class Compositor {
     c.beginPath();
     c.roundRect(x, y, w, h, Math.min(r, w / 2, h / 2));
   }
-  fit(c, v, x, y, w, h, cover = false, mirror = false, crop = {}) {
-    const vw = v.videoWidth || v.width,
-      vh = v.videoHeight || v.height;
+  fit(c, v, w, h, layer) {
+    const vw = v.videoWidth || v.naturalWidth || v.width, vh = v.videoHeight || v.naturalHeight || v.height;
     if (!vw || !vh) return;
-    const r = cropPixels(crop, vw, vh),
-      scale = cover ? Math.max(w / r.w, h / r.h) : Math.min(w / r.w, h / r.h),
-      dw = r.w * scale,
-      dh = r.h * scale;
-    c.save();
-    c.beginPath();
-    c.rect(x, y, w, h);
-    c.clip();
-    if (mirror) {
-      c.translate(x + w, y);
-      c.scale(-1, 1);
-      x = 0;
-      y = 0;
+    const crop = cropPixels(layer.type === "video" ? layer.crop : {}, vw, vh);
+    const cover = layer.fit === "cover", scale = (cover ? Math.max : Math.min)(w / crop.w, h / crop.h);
+    const sx = this.canvas.width / 1920, sy = this.canvas.height / 1080;
+    const left = Math.round((w - crop.w * scale) / 2 * sx) / sx, right = Math.round((w + crop.w * scale) / 2 * sx) / sx;
+    const top = Math.round((h - crop.h * scale) / 2 * sy) / sy, bottom = Math.round((h + crop.h * scale) / 2 * sy) / sy;
+    const decorated = layer.border && layer.border.style !== "off";
+    // Use the actual fitted crop, after pixel snapping. Letterbox space belongs
+    // to the scene, not the source. Fill is clipped to the whole layer frame.
+    const x = cover ? 0 : (layer.mirror ? w-right : left), y = cover ? 0 : top;
+    const fw = cover ? w : right-left, fh = cover ? h : bottom-top;
+    if(fw<=0 || fh<=0) return;
+    if (decorated) {
+      c.beginPath(); shapePath(c,x,y,fw,fh,layer.shape,layer.radius); c.clip();
     }
-    const sx = this.canvas.width / 1920,
-      sy = this.canvas.height / 1080;
-    const left = Math.round((x + (w - dw) / 2) * sx) / sx,
-      top = Math.round((y + (h - dh) / 2) * sy) / sy,
-      right = Math.round((x + (w + dw) / 2) * sx) / sx,
-      bottom = Math.round((y + (h + dh) / 2) * sy) / sy;
-    c.drawImage(v, r.x, r.y, r.w, r.h, left, top, right - left, bottom - top);
+    c.save();
+    if (layer.mirror) { c.translate(w,0); c.scale(-1,1); }
+    c.drawImage(v, crop.x,crop.y,crop.w,crop.h,left,top,right-left,bottom-top);
     c.restore();
+    if (decorated) paintBorder(c,layer,x,y,fw,fh);
   }
   placeholder(c, x, y, w, h, label) {
     if (this.recording || this.live) return;
@@ -390,7 +387,7 @@ export class Compositor {
       if (l.type === "video") {
         const v = this.source(l.source);
         if (this.ready(v))
-          this.fit(c, v, 0, 0, w, h, l.fit === "cover", l.mirror, l.crop);
+          this.fit(c, v, w, h, l);
         else if (l.source !== "camera" || s === "camera")
           this.placeholder(c, 0, 0, w, h, `Connect ${l.name}`);
       } else if (l.type === "text") this.cachedText(c, l, w, h);
@@ -399,9 +396,11 @@ export class Compositor {
         c.fillRect(0, 0, w, h);
       } else if (l.type === "image") {
         const image = this.image(l.asset);
-        if (image) this.fit(c, image, 0, 0, w, h, l.fit === "cover", l.mirror);
+        if (image) this.fit(c, image, w, h, l);
         else this.placeholder(c, 0, 0, w, h, "Image unavailable");
       }
+      if ((l.type === "text" || l.type === "color") && l.border?.style && l.border.style !== "off")
+        paintBorder(c,l,0,0,w,h);
       c.restore();
     }
   }

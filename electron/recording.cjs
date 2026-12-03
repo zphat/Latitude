@@ -6,48 +6,13 @@ const { spawn } = require("node:child_process");
 const { writeMedia, exportTracks } = require("./export-media.cjs");
 const { parseEBU128 } = require("./loudness.cjs");
 
-const TRACKS = [
-  { id: "voice1", name: "Voice 1", channels: 1 },
-  { id: "voice2", name: "Voice 2", channels: 1 },
-  { id: "desktop", name: "Desktop", channels: 2 },
-  { id: "mix", name: "Full mix", channels: 2 },
-  { id: "raw1", name: "Voice 1 original", channels: 1 },
-  { id: "raw2", name: "Voice 2 original", channels: 1 },
-];
+const { TRACKS, trackDepth, wavHeader, inspectHandle, inspectTake, copyAudio } = require("./take-files.cjs");
 const safeName = (value) =>
   String(value || "Untitled session")
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, "")
     .replace(/[. ]+$/, "")
     .slice(0, 70) || "Untitled session";
 
-const trackDepth = (manifest, id) => id.startsWith("raw") ? 32 : manifest.audioBitDepth === 24 ? 24 : 32;
-function wavHeader(bytes, channels, sampleRate = 48000, bits = 32) {
-  const sampleBytes = bits / 8;
-  const b = Buffer.alloc(80),
-    large = bytes > 0xffffff00,
-    riffSize = bytes + (bytes % 2) + 72;
-  b.write(large ? "RF64" : "RIFF", 0);
-  b.writeUInt32LE(large ? 0xffffffff : riffSize, 4);
-  b.write("WAVE", 8);
-  b.write(large ? "ds64" : "JUNK", 12);
-  b.writeUInt32LE(28, 16);
-  if (large) {
-    b.writeBigUInt64LE(BigInt(riffSize), 20);
-    b.writeBigUInt64LE(BigInt(bytes), 28);
-    b.writeBigUInt64LE(BigInt(bytes / channels / sampleBytes), 36);
-  }
-  b.write("fmt ", 48);
-  b.writeUInt32LE(16, 52);
-  b.writeUInt16LE(bits === 24 ? 1 : 3, 56);
-  b.writeUInt16LE(channels, 58);
-  b.writeUInt32LE(sampleRate, 60);
-  b.writeUInt32LE(sampleRate * channels * sampleBytes, 64);
-  b.writeUInt16LE(channels * sampleBytes, 68);
-  b.writeUInt16LE(bits, 70);
-  b.write("data", 72);
-  b.writeUInt32LE(large ? 0xffffffff : bytes, 76);
-  return b;
-}
 async function repairWav(file, channels, rate, bits = 32) {
   const stat = await fsp.stat(file),
     size = Math.max(0, stat.size - 80);
@@ -66,18 +31,9 @@ async function repairWav(file, channels, rate, bits = 32) {
 async function prepareWav(file, channels, rate, bits) {
   const h = await fsp.open(file, "r");
   try {
-    const size = (await h.stat()).size;
-    const frameBytes = channels * bits / 8;
-    const bytes = Math.floor(Math.max(0, size - 80) / frameBytes) * frameBytes;
-    if (size === 80 + bytes + (bytes % 2)) {
-      const header = Buffer.alloc(80);
-      const { bytesRead } = await h.read(header, 0, 80, 0);
-      if (bytesRead === 80 && header.equals(wavHeader(bytes, channels, rate, bits))) {
-        if (!(bytes % 2)) return bytes / frameBytes;
-        const pad = Buffer.alloc(1);
-        if ((await h.read(pad, 0, 1, size - 1)).bytesRead === 1 && pad[0] === 0) return bytes / frameBytes;
-      }
-    }
+    const entry = await inspectHandle(h, channels, rate, bits);
+    if (entry.state === "unrecognized") throw Error("This is not a recognized Latitude audio original.");
+    if (entry.state === "ready" || entry.state === "empty") return entry.frames;
   } finally { await h.close(); }
   return repairWav(file, channels, rate, bits);
 }
@@ -317,37 +273,56 @@ class RecordingStore {
   }
   async list() {
     await fsp.mkdir(this.root, { recursive: true });
-    const entries = await fsp.readdir(this.root, { withFileTypes: true });
-    const items = [];
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      try {
-        const dir = path.join(this.root, entry.name),
-          m = JSON.parse(
-            await fsp.readFile(path.join(dir, "session.json"), "utf8"),
-          );
-        if (typeof m?.id !== "string" || !m.id.trim()) continue;
-        // Older/interrupted metadata can lack a valid date; keep the take recoverable.
-        const created = typeof m.created === "string" && Number.isFinite(Date.parse(m.created))
-          ? m.created : (await fsp.stat(path.join(dir, "session.json"))).mtime.toISOString();
-        items.push({
-          ...m,
-          created,
-          dir,
-          status:
-            m.status === "recording" && m.id !== this.active?.manifest.id
-              ? "interrupted"
-              : m.status,
-        });
-      } catch {}
-    }
-    return items.sort((a, b) => b.created.localeCompare(a.created));
+    const root = this.root;
+    const entries = (await fsp.readdir(root, { withFileTypes: true })).filter(e => e.isDirectory());
+    const items = [], paths = new Map();
+    let next = 0;
+    // A bounded number of parallel metadata reads, never probes or media decodes.
+    await Promise.all(Array.from({ length: Math.min(6, entries.length) }, async () => {
+      while (next < entries.length) {
+        const dir = path.join(root, entries[next++].name);
+        try {
+          const m = await this.readSession(dir);
+          items.push(m); paths.set(m.id, dir);
+        } catch {}
+      }
+    }));
+    if (this.root === root) this.index = { root, paths };
+    return items.sort((a,b) => b.created.localeCompare(a.created) || a.id.localeCompare(b.id));
+  }
+  async readSession(dir) {
+    const file = path.join(dir,"session.json"), m = JSON.parse(await fsp.readFile(file,"utf8"));
+    if (typeof m?.id !== "string" || !m.id.trim()) throw Error("Invalid session");
+    const created = typeof m.created === "string" && Number.isFinite(Date.parse(m.created))
+      ? m.created : (await fsp.stat(file)).mtime.toISOString();
+    const interrupted = m.status === "recording" && m.id !== this.active?.manifest.id || m.status === "exported" && !!m.error;
+    return { ...m, created, dir, status: interrupted ? "interrupted" : m.status };
   }
   async resolve(id) {
-    const m = (await this.list()).find((s) => s.id === id);
-    if (!m)
-      throw Error("This recording could not be found in the selected folder.");
+    const dir = this.index?.root === this.root && this.index.paths.get(id);
+    if (dir) {
+      try {
+        if ((await fsp.lstat(dir)).isDirectory()) {
+          const m = await this.readSession(dir);
+          if (m.id === id) return m;
+        }
+      } catch {}
+    }
+    const m = (await this.list()).find(s => s.id === id);
+    if (!m) throw Error("This recording could not be found in the selected folder.");
     return m;
+  }
+  async inspectTake(id) {
+    const m = await this.resolve(id);
+    if (m.status === "recording") throw Error("Stop the take before checking its files.");
+    return inspectTake(m);
+  }
+  async recoverAudio(id, track, progress = () => {}) {
+    if (this.active || this.beginning || this.exporting) throw Error("Finish the current recording or export first.");
+    this.exporting = true;
+    this.exportController = new AbortController();
+    try { return await copyAudio(await this.resolve(id), track, this.exportController.signal, progress); }
+    finally { this.exporting = false; this.exportController = null; }
   }
   // Serialize saved-take metadata edits with export completion. Never move a
   // recording folder: existing editor projects and exports refer to its paths.
@@ -622,8 +597,8 @@ class RecordingStore {
       this.exportController = null;
       await this.updateSession(id, (latest) => ({
         ...latest,
-        status: "exported",
-        duration,
+        status: latest.status === "interrupted" ? "interrupted" : "exported",
+        duration: latest.status === "interrupted" ? Math.max(Number(latest.duration) || 0, duration) : duration,
         exports: [...(latest.exports || []), {
           path: output, file: media.file, date: new Date().toISOString(), report: exportReport,
         }],
