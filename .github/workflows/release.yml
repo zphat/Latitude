@@ -94,6 +94,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/editor-gestures-ui.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/source-borders-ui.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/editor-creative-ui.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/updater-ui.cjs
@@ -133,6 +135,7 @@ jobs:
             ${{ runner.temp }}/latitude-edit-ui-*/shots/*.png
             ${{ runner.temp }}/latitude-scrub-ui-*/*.png
             ${{ runner.temp }}/latitude-gestures-ui-*/*.png
+            ${{ runner.temp }}/latitude-borders-ui-*/*.png
             ${{ runner.temp }}/latitude-creative-ui-*/*.png
             ${{ runner.temp }}/latitude-names-ui-*/shots/*.png
           if-no-files-found: ignore

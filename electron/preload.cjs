@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 const call = (channel, ...args) => ipcRenderer.invoke(channel, ...args);
 contextBridge.exposeInMainWorld("take", {
   desktop: true,
+  ...(process.argv.includes("--latitude-native-qa") ? { nativeQa: true } : {}),
   updates: (operation, value) => call("updates:call", operation, value),
   onUpdateState: (fn) => {
     const cb = (_, state) => fn(state);
@@ -41,6 +42,9 @@ contextBridge.exposeInMainWorld("take", {
   end: (opts) => call("record:end", opts),
   event: (id, event) => call("record:event", id, event),
   sessions: () => call("sessions:list"),
+  inspectTake: (id) => call("sessions:inspect", id),
+  recoverAudio: (id, track) => call("sessions:recover-audio", id, track),
+  openOriginals: (id) => call("folder:open", id, true),
   renameSession: (id, name) => call("sessions:rename", id, name),
   export: (id, options) => call("record:export", id, options),
   cancelExport: () => call("record:cancel-export"),

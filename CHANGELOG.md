@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.11 — 2026-12-03
+
+Five source borders follow the actual cropped picture. Studio controls remain accessible at 960px. Takes can find markers, inspect originals, and save a surviving audio track independently. The editor avoids opening audio for silent scrubbing and fixes an exact-frame seek after playback. [Full notes](docs/releases/0.9.11.md).
+
 ## 0.9.10 — 2026-11-27
 
 Recording errors identify affected stems; valid original audio is no longer rewritten on export. Compact studio controls stay within reach, silent mixes have readable labels, and Creative library → Options hides premium content by default. No checkout or change to the audio processing chain.

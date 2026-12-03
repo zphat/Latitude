@@ -1,0 +1,10 @@
+# Source borders, take recovery and scrubbing · 0.9.11
+
+| Check | What it demonstrates |
+| --- | --- |
+| Native source inspector, compositor, capture and export | A generated square picture fitted into a widescreen scene has its border on the visible picture, with the letterbox untouched. Pixel samples check the source interior, frame and background in both the saved recording and an MP4 export. Actual controls exercise solid and decorative styles, cropping, Fit/Fill, mirror, circular masks, half-size thickness, duplicate/undo and reload. The inspector opens, closes with Escape and re-docks from 960×640 without losing its settings. |
+| Original audio inspection and WAV copying | Missing mix and truncated 24-bit mic fixtures produce a distinct independent WAV containing every complete source sample with correct padding. The source bytes and modification time stay unchanged. Cancellation, foreign headers, repeated copies and interrupted status/duration after export are covered. The native Takes UI covers searching, filtering, renaming, inspecting and recovering an isolated voice. |
+| Native editor and model | A raw 30-fps take previously showed the encoded frame numbered 29 after returning from playback to 1.000 s. The fix is checked against visible frame IDs rather than the reported playback clock. Dragging, mixed frame rates, separate audio on Play, split/trim, keyboard navigation, project reopening, export and editor teardown are exercised. |
+| Source compatibility and cost | Existing compositions have no border by default. Scene packs validate border style, hex colors and proportional thickness. Geometry is cached on a source; the frame requires no extra video layer, decoder, animation timer or dependency. |
+
+The automated capture uses generated media, not a physical camera, microphone or screen picker. It does not measure a particular GPU’s sustained FPS, certify long recordings, or test real-device permissions. For a hardware check, record the same 60-fps game and a facecam with borders off and on, check dropped frames and compare the exported crop and sound sync on the target computer.

@@ -164,6 +164,7 @@ app.whenReady().then(async () => {
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
+      additionalArguments: testMode ? ["--latitude-native-qa"] : [],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -317,18 +318,18 @@ app.whenReady().then(async () => {
     }
     return root;
   });
-  handle("folder:open", async (id) => {
+  handle("folder:open", async (id, originals) => {
     let target = root;
     if (id) {
       const s = await store.resolve(id);
-      target = s.exports?.at(-1)?.path || s.dir;
+      target = originals === true ? s.dir : s.exports?.at(-1)?.path || s.dir;
       if (
         target !== s.dir &&
         !path.resolve(target).startsWith(path.resolve(s.dir) + path.sep)
       )
         throw Error("Invalid recording path.");
-    }
-    await fs.promises.mkdir(target, { recursive: true });
+      if (target !== s.dir && !(await fs.promises.stat(target).catch(() => null))?.isDirectory()) target = s.dir;
+    } else await fs.promises.mkdir(target, { recursive: true });
     const error = await shell.openPath(target);
     if (error) throw Error(error);
   });
@@ -381,6 +382,7 @@ app.whenReady().then(async () => {
     }
   });
   handle("sessions:list", () => store.list());
+  handle("sessions:inspect", (id) => store.inspectTake(id));
   handle("sessions:rename", (id, name) => {
     if (updater?.busy) throw Error("Finish or cancel the update before renaming a take.");
     if (typeof id !== "string" || id.length > 128 || typeof name !== "string" || name.length > 1000)
@@ -424,7 +426,7 @@ app.whenReady().then(async () => {
     return publisher.write(id, bytes);
   });
   handle("stream:stop", (id) => publisher?.stop(id));
-  handle("record:export", (id, opts) => {
+  const saveOutput = (operation) => {
     if (updater?.busy) throw Error("Finish or cancel the update before starting an output.");
     if (editor?.busy)
       throw Error("Finish the editor operation before exporting a take.");
@@ -433,15 +435,14 @@ app.whenReady().then(async () => {
         "End the stream before exporting to keep the broadcast smooth.",
       );
     if (exportTask) throw Error("An export is already running.");
-    exportTask = store
-      .export(id, opts, ffmpeg, (progress) =>
-        win?.webContents.send("export:progress", progress),
-      )
+    exportTask = operation((progress) => win?.webContents.send("export:progress", progress))
       .finally(() => {
         exportTask = null;
       });
     return exportTask;
-  });
+  };
+  handle("record:export", (id, opts) => saveOutput(progress => store.export(id, opts, ffmpeg, progress)));
+  handle("sessions:recover-audio", (id, track) => saveOutput(progress => store.recoverAudio(id, track, progress)));
   handle("record:cancel-export", () => store.cancelExport());
   handle("editor:call", async (operation, data) => {
     if (!editor) {

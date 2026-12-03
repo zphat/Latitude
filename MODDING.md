@@ -102,6 +102,7 @@ A template can include `composition`, an ordered array of up to 40 layers. Last 
 | `x`, `y`, `w`, `h`                                | Normalized composition rectangle, clamped to canvas bounds                             |
 | `visible`, `locked`, `opacity`, `aspectLock`      | Layer and editing preferences                                                          |
 | `source`, `crop`, `fit`, `mirror`, `shape`        | Video a/b/camera; normalized crop; contain/cover; reflection; rectangle/rounded/circle |
+| `border` (optional) | Editable source frame: `style` = `off`, `solid`, `gradient`, `double`, `corners` or `orbit`; `color` and `accent` = six-digit hex colors; `width` = 0.25–8 percent of the shorter visible edge. Omit for an unframed source. |
 | `text`, `font`, `size`, `bold`, `italic`, `align` | Text style; size uses a 1920 × 1080 reference canvas                                   |
 | `color`, `color2`, `gradient`, `angle`            | Six-digit colors and gradient controls                                                 |
 | `outline`, `outlineColor`, `shadow`               | Text edges/shadow                                                                      |

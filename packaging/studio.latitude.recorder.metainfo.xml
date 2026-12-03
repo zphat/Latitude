@@ -16,6 +16,9 @@
   <url type="help">https://github.com/zphat/Latitude/blob/main/docs/LINUX.md</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.9.11" date="2026-12-03" type="development">
+      <description><p>Adaptive source borders, Studio controls in small windows, original audio checks and WAV recovery, and more accurate silent scrubbing.</p></description>
+    </release>
     <release version="0.9.10" date="2026-11-27" type="development">
       <description><p>Safer recording finalization, original-preserving exports, reachable compact studio controls, and a free-only Creative library preference.</p></description>
     </release>

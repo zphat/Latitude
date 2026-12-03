@@ -13,6 +13,7 @@ import { TRUSTED_MODS } from "./mods/catalog.js";
 import { installModsPage } from "./mods/ui.js";
 import { installUpdates } from "./updates.js";
 import { AudioMeters, meterMarkup } from "./audio-meters.js";
+import { reviewTake } from "./take-files-ui.js";
 import { mixSummary, lowHeadroom } from "./take-summary.js";
 import { recordingName, sessionName } from "./session-names.js";
 
@@ -83,6 +84,7 @@ let selectedVoice = 0,
   sourceState = {},
   lastMeters = null,
   exporting = false,
+  copyingWav = false,
   checking = null,
   countdownToken = 0,
   starting = false,
@@ -201,6 +203,7 @@ function view(name) {
   $$(".nav-button").forEach((b) =>
     b.classList.toggle("active", b.dataset.view === name),
   );
+  if (name !== "studio" && $("#inspector").matches(":popover-open")) $("#inspector").hidePopover();
   $("#inspector").style.display = name === "studio" ? "" : "none";
   if (name === "recordings") loadTakes();
   window.dispatchEvent(new Event("latitude-view"));
@@ -1100,7 +1103,7 @@ engine.addEventListener("saved", async ({ detail: s }) => {
   );
   if (streamActive && config.autoExport)
     toast("Local take saved. Export it from Takes after the stream ends.");
-  if (!streamActive) view("recordings");
+  if (!streamActive) { resetTakeFilters(); view("recordings"); }
   if (
     !quitting &&
     !streamActive &&
@@ -1136,21 +1139,39 @@ setInterval(() => {
     "Compositor frame rate. Encoder or capture-device limits can lower the frame rate in the saved file.";
 }, 300);
 
+let takeRows = [], takeById = new Map(), takeLimit = 40, listRequest = 0;
+const foldTakeText = text => String(text || "").normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();
+function resetTakeFilters() {
+  $("#take-search").value = ""; $("#take-filter").value = "all"; takeLimit = 40;
+}
 async function loadTakes() {
-  const container = $("#takes-list");
+  const container = $("#takes-list"), request = ++listRequest;
   if (!window.take) {
-    container.innerHTML = `<div class="takes-empty"><span>${icon("folder")}</span><h2>Your takes belong to you.</h2><p>The desktop app saves recordings and isolated audio tracks to your computer.</p><button class="button" id="empty-studio">Back to studio</button></div>`;
-    $("#empty-studio").onclick = () => view("studio");
+    container.innerHTML = `<div class="takes-empty"><span>${icon("folder")}</span><h2>Your takes belong to you.</h2><p>The desktop app saves recordings and isolated audio tracks to your computer.</p><button class="button" data-empty-studio>Back to studio</button></div>`;
     return;
   }
   try {
-    const sessions = await window.take.sessions();
-    if (!sessions.length) {
-      container.innerHTML = `<div class="takes-empty"><span>${icon("library")}</span><h2>A fresh start for your next episode.</h2><p>Record a take and you’ll find the video, voice tracks, and desktop audio here.</p><button class="button primary" id="empty-studio">Open studio ${icon("arrow")}</button></div>`;
-      $("#empty-studio").onclick = () => view("studio");
-      return;
-    }
-    container.innerHTML = sessions
+    const rows = await window.take.sessions();
+    if (request !== listRequest) return;
+    takeRows = rows.map(s => ({s, text:foldTakeText([s.name,s.created,new Date(s.created).toLocaleDateString(),
+      ...(Array.isArray(s.markers)?s.markers.map(m=>m?.label):[])].join(" "))}));
+    takeById = new Map(rows.map(s=>[s.id,s]));
+    renderTakes();
+  } catch(e) { if(request === listRequest) toast(e.message,true); }
+}
+function renderTakes() {
+  const container=$("#takes-list"), filter=$("#take-filter").value, words=foldTakeText($("#take-search").value).trim().split(/\s+/).filter(Boolean);
+  $("#take-filters").hidden = !takeRows.length;
+  if(!takeRows.length){
+    container.innerHTML=`<div class="takes-empty"><span>${icon("library")}</span><h2>A fresh start for your next episode.</h2><p>Record a take to find the video, voice tracks, and desktop audio here.</p><button class="button primary" data-empty-studio>Open studio ${icon("arrow")}</button></div>`;
+    return;
+  }
+  const matches=takeRows.filter(({s,text})=>(filter!=="attention" || s.status==="interrupted") && (filter!=="exports" || s.exports?.length) && words.every(w=>text.includes(w)));
+  $("#take-count").textContent = matches.length === takeRows.length ? `${matches.length} ${matches.length===1?"take":"takes"}` : `${matches.length} of ${takeRows.length} takes`;
+  if (!matches.length) {
+    container.innerHTML='<div class="takes-empty"><h2>No matching takes.</h2><p>Try a different name, marker or filter.</p><button class="button" data-clear-takes>Clear filters</button></div>';return;
+  }
+  container.innerHTML = matches.slice(0,takeLimit).map(row=>row.s)
       .map((s) => {
         const report = Array.isArray(s.exports) ? s.exports.at(-1)?.report : null;
         const takeId = escape(s.id);
@@ -1159,38 +1180,33 @@ async function loadTakes() {
           EXPORT_FORMATS.find((f) => f.id === report?.format)?.kind === "audio"
             ? "file"
             : "track";
-        return `<article class="take-card"><div class="take-art">${icon("wave")}</div><div class="take-info"><div class="take-heading"><h3><button class="take-title" data-rename-take="${takeId}" title="Rename this take">${escape(s.name)}</button></h3><button class="button small" data-rename-take="${takeId}" aria-label="Rename ${escape(s.name)}">Rename</button></div><p>${escape(new Date(s.created).toLocaleString())} · ${formatTime(s.duration || 0)} · ${Number(s.width) || 1920} × ${Number(s.height) || 1080}</p>${s.status === "interrupted" && s.error ? `<p class="take-issue">${escape(s.error)}</p>` : ""}<div class="take-meta"><span class="tag">${s.status === "interrupted" ? "Interrupted · recovery available" : s.status === "exported" ? "Ready to edit" : s.status === "recording" ? "Recording" : "Originals saved"}</span>${report ? `<span class="tag">${escape(String(report.format || "mp4").toUpperCase())} · ${trackCount} audio ${audioUnit}${trackCount === 1 ? "" : "s"}${report.mediaBytes ? ` · ${(report.mediaBytes / 1e6).toFixed(1)} MB` : ""}</span><span class="tag">${escape(mixSummary(report))}</span>` : ""}</div></div><div class="take-actions"><button class="button" data-edit-take="${takeId}" ${s.status === "recording" || modsBusy() ? "disabled" : ""}>Edit</button><button class="button" data-play-take="${takeId}" ${s.status === "recording" ? "disabled" : ""} title="Play in your media player">${icon("play")} Play</button><button class="button" data-open-take="${takeId}">${icon("folder")} Open files</button><button class="button ${s.id === lastSavedId ? "primary" : ""}" data-export-take="${takeId}" ${exporting || engine.recording || engine.finishing || engine.starting || s.status === "recording" ? "disabled" : ""}>${icon("download")} ${s.status === "interrupted" ? "Recover & export" : "Export"}</button></div></article>`;
+        return `<article class="take-card"><div class="take-art">${icon("wave")}</div><div class="take-info"><div class="take-heading"><h3><button class="take-title" data-rename-take="${takeId}" title="Rename this take">${escape(s.name)}</button></h3><button class="button small" data-rename-take="${takeId}" aria-label="Rename ${escape(s.name)}">Rename</button></div><p>${escape(new Date(s.created).toLocaleString())} · ${formatTime(s.duration || 0)} · ${Number(s.width) || 1920} × ${Number(s.height) || 1080}</p>${s.status === "interrupted" && s.error ? `<p class="take-issue">${escape(s.error)}</p>` : ""}<div class="take-meta"><span class="tag">${s.status === "interrupted" ? "Interrupted · check files" : s.status === "exported" ? "Ready to edit" : s.status === "recording" ? "Recording" : "Originals saved"}</span><button class="take-check-link" data-check-take="${takeId}" ${s.status === "recording" ? "disabled" : ""}>${s.status === "interrupted" ? "Review surviving files" : "Check files"}</button>${report ? `<span class="tag">${escape(String(report.format || "mp4").toUpperCase())} · ${trackCount} audio ${audioUnit}${trackCount === 1 ? "" : "s"}${report.mediaBytes ? ` · ${(report.mediaBytes / 1e6).toFixed(1)} MB` : ""}</span><span class="tag">${escape(mixSummary(report))}</span>` : ""}</div></div><div class="take-actions"><button class="button" data-edit-take="${takeId}" ${s.status === "recording" || modsBusy() ? "disabled" : ""}>Edit</button><button class="button" data-play-take="${takeId}" ${s.status === "recording" ? "disabled" : ""} title="Play in your media player">${icon("play")} Play</button><button class="button" data-open-take="${takeId}">${icon("folder")} Open files</button><button class="button ${s.id === lastSavedId ? "primary" : ""}" data-export-take="${takeId}" ${exporting || engine.recording || engine.finishing || engine.starting || s.status === "recording" ? "disabled" : ""}>${icon("download")} ${s.status === "interrupted" ? "Export options" : "Export"}</button></div></article>`;
       })
       .join("");
-    $$("[data-edit-take]").forEach(
-      (b) =>
-        (b.onclick = attempt(async () => {
-          await modRegistry.setEnabled("latitude-editor", true);
-          view("editor");
-          window.dispatchEvent(
-            new CustomEvent("latitude-edit-take", {
-              detail: b.dataset.editTake,
-            }),
-          );
-        })),
-    );
-    $$("[data-play-take]").forEach(
-      (b) => (b.onclick = attempt(() => window.take.play(b.dataset.playTake))),
-    );
-    $$("[data-open-take]").forEach(
-      (b) =>
-        (b.onclick = attempt(() => window.take.openFolder(b.dataset.openTake))),
-    );
-    $$("[data-export-take]").forEach(
-      (b) => (b.onclick = attempt(() => exportDialog(b.dataset.exportTake))),
-    );
-    $$("[data-rename-take]").forEach((b) => {
-      b.onclick = () => renameTake(sessions.find((s) => s.id === b.dataset.renameTake));
-    });
-  } catch (e) {
-    toast(e.message, true);
-  }
+  if(matches.length>takeLimit)container.insertAdjacentHTML("beforeend",`<button class="button take-more" data-more-takes>Show ${Math.min(40,matches.length-takeLimit)} more takes</button>`);
 }
+$("#take-search").oninput = $("#take-filter").onchange = () => {takeLimit=40;renderTakes();};
+$("#takes-list").onclick = attempt(async event => {
+  const b=event.target.closest("button");
+  if (!b || b.disabled) return;
+  const d=b.dataset;
+  if ("emptyStudio" in d) return view("studio");
+  if ("clearTakes" in d) {resetTakeFilters();renderTakes();$("#take-search").focus();return;}
+  if ("moreTakes" in d) {const first=takeLimit;takeLimit+=40;renderTakes();$("#takes-list").querySelectorAll(".take-title")[first]?.focus();return;}
+  if (d.renameTake) return renameTake(takeById.get(d.renameTake));
+  if (d.playTake) return window.take.play(d.playTake);
+  if (d.openTake) return window.take.openFolder(d.openTake);
+  if (d.exportTake) return exportDialog(d.exportTake);
+  if (d.checkTake) return reviewTake(takeById.get(d.checkTake), {
+    modal, close:closeModal,bridge:window.take,formatTime,escape,
+    canSave:()=>!modsBusy() && !updateBusy,
+    save:(id,track)=>doExport(id,{},track),
+  });
+  if(d.editTake) {
+    await modRegistry.setEnabled("latitude-editor", true);view("editor");
+    window.dispatchEvent(new CustomEvent("latitude-edit-take",{detail:d.editTake}));
+  }
+});
 function exportDefaults() {
   return {
     format: config.format,
@@ -1222,7 +1238,7 @@ function syncExportDefaults() {
   );
 }
 async function exportDialog(id) {
-  const take = (await window.take.sessions()).find((s) => s.id === id);
+  const take = takeById.get(id) || (await window.take.sessions()).find((s) => s.id === id);
   if (!take) throw Error("This recording could not be found.");
   modal(
     "Your format. Your tracks.",
@@ -1287,7 +1303,7 @@ async function exportDialog(id) {
     await doExport(id, options);
   });
 }
-async function doExport(id, options = exportDefaults()) {
+async function doExport(id, options = exportDefaults(), recoveryTrack = null) {
   if (updateBusy) { toast("Finish or cancel the update before exporting."); return; }
   if (modRegistry.changing) {
     toast("Wait for the add-on to finish changing state before exporting.");
@@ -1310,16 +1326,24 @@ async function doExport(id, options = exportDefaults()) {
     return;
   }
   exporting = true;
+  copyingWav = !!recoveryTrack;
   window.dispatchEvent(new Event("latitude-view"));
   $("#cancel-export").disabled = false;
   $("#record-button").disabled = true;
-  $("#record-label").textContent = "Export in progress";
+  $("#cancel-export").textContent = copyingWav ? "Cancel copy" : "Cancel export";
+  $(".export-saved-note").textContent = copyingWav ? "Your original track stays untouched." : "Cancel to export later. Your originals stay in this take.";
+  $("#record-label").textContent = copyingWav ? "Saving WAV copy" : "Export in progress";
   $("#export-progress").hidden = false;
-  $("#export-stage").textContent = "Preparing your editing pack";
+  $("#export-stage").textContent = recoveryTrack ? "Saving a separate WAV copy" : "Preparing your editing pack";
   $("#export-bar").style.width = "0%";
   $("#export-percent").textContent = "0%";
-  await loadTakes();
   try {
+    await loadTakes();
+    if (recoveryTrack) {
+      const result = await window.take.recoverAudio(id,recoveryTrack);
+      toast(`WAV copy saved in ${result.folder}: ${result.file}`);
+      return;
+    }
     const result = await window.take.export(id, {
       quality: config.quality,
       ...options,
@@ -1335,11 +1359,12 @@ async function doExport(id, options = exportDefaults()) {
       );
   } catch (e) {
     toast(
-      `Your originals are still saved. ${e.message}`,
-      !e.message.includes("Export canceled"),
+      recoveryTrack ? `Original unchanged. ${e.message}` : e.message,
+      !/canceled/i.test(e.message),
     );
   } finally {
     exporting = false;
+    copyingWav = false;
     window.dispatchEvent(new Event("latitude-view"));
     $("#record-button").disabled = false;
     $("#record-label").textContent = "Start recording";
@@ -1349,7 +1374,7 @@ async function doExport(id, options = exportDefaults()) {
 }
 $("#cancel-export").onclick = attempt(async () => {
   $("#cancel-export").disabled = true;
-  $("#export-stage").textContent = "Canceling export · keeping originals";
+  $("#export-stage").textContent = copyingWav ? "Canceling WAV copy" : "Canceling export · keeping originals";
   await window.take.cancelExport();
 });
 $("#reset-peaks").onclick = () => {
@@ -1529,7 +1554,7 @@ $("#choose-folder").onclick = attempt(async () => {
 function help() {
   modal(
     "Your first great take.",
-    `<div class="guide"><h3>1. Connect your sources</h3><p>Choose a screen or window. Open Camera for your facecam, then Inputs & outputs to select your microphone, desktop sound, and monitoring output.</p><h3>Arrange your scene</h3><p>Click any source in the preview to move it. Drag a corner to resize; hold Alt to bypass snapping. Scene layers has exact position, crop, visibility, lock, and layer order. Add text, gradients, images, and color panels with Add source. Ctrl Z undoes an edit; Ctrl D duplicates a layer. Preview editing locks automatically during recording.</p><h3>2. Get your voice comfortable</h3><p>Pick Natural voice or Podcast broadcast, then run Soundcheck. Reapply restores the latest preset while keeping input gain, channel, mute and sync delay. Natural voice starts with rumble filtering, gentle expansion, EQ, compression, de-essing and always-on peak limiting. Input shows the device signal; Protected output shows what goes to your processed mic track. Red outlines clear with the next clean meter window; Clipped earlier is a separate reminder. Soundcheck helps set input headroom. Noise suppression is optional for noisy rooms because it can alter voice detail. The left/right selector is useful for a microphone plugged into one side of a stereo interface.</p><h3>3. Make a short test</h3><p>Clap once, talk, play a desktop clip, and switch scenes. Check the result before a long session. Drivers and webcams can introduce different delays; use the audio delay controls if speech arrives early.</p><h3>4. Record, then edit</h3><p>Name the session beside Start recording or in the top bar, or leave it blank for a date and time. You can rename it while recording, from a take’s title or Rename button, or in Export. After recording chooses automatic editing files or Save originals · export later.</p><p>Use Ctrl Shift R to record, Ctrl Shift P to pause/resume, Ctrl Shift M to mute Voice 1, Ctrl Shift B for markers, and Ctrl Shift 1–5 for scenes. Stop to save. Settings → Recording & export format chooses what automatic export creates after you stop. MP4 is the default. Choose MKV or MOV for lossless audio inside video, WebM for the open web, or an audio-only podcast file. Each choice explains its size and compatibility.</p><h3>5. CapCut: keep the tracks separate</h3><p>Keep microphone and desktop sources separate is on by default. In video files, the first track is the full mix. If your editor does not expose the other embedded tracks, import the WAV stems, align everything at the same timeline start, mute the video’s mix, and group/link the clips. Enable WAV editing files or optional audio-specific video copies to choose mic-only or desktop-only audio on each clip instance.</p><h3>Practical limits</h3><p>This is an early desktop build, not a replacement for a thoroughly tested production recorder yet. Windows captures the default playback output. Linux uses PipeWire/PulseAudio output monitoring; Wayland uses your desktop’s screen-sharing picker. SteamOS support targets Desktop Mode; Gaming Mode has not been validated. Hardware routing and long-session performance need testing on your computer. There is no VST hosting or AI voice restoration. Recording is local; no account or upload is required.</p></div>`,
+    `<div class="guide"><h3>1. Connect your sources</h3><p>Choose a screen or window. Open Camera for your facecam, then Inputs & outputs to select your microphone, desktop sound, and monitoring output.</p><h3>Arrange your scene</h3><p>Click any source in the preview to move it. Drag a corner to resize; hold Alt to bypass snapping. Scene layers has position, crop, source borders, visibility, lock, and layer order. In a small window, open Studio controls beside the preview. Add text, gradients, images, and color panels with Add source. Ctrl Z undoes an edit; Ctrl D duplicates a layer. Preview editing locks automatically during recording.</p><h3>2. Get your voice comfortable</h3><p>Pick Natural voice or Podcast broadcast, then run Soundcheck. Reapply restores the latest preset while keeping input gain, channel, mute and sync delay. Natural voice starts with rumble filtering, gentle expansion, EQ, compression, de-essing and always-on peak limiting. Input shows the device signal; Protected output shows what goes to your processed mic track. Red outlines clear with the next clean meter window; Clipped earlier is a separate reminder. Soundcheck helps set input headroom. Noise suppression is optional for noisy rooms because it can alter voice detail. The left/right selector is useful for a microphone plugged into one side of a stereo interface.</p><h3>3. Make a short test</h3><p>Clap once, talk, play a desktop clip, and switch scenes. Check the result before a long session. Drivers and webcams can introduce different delays; use the audio delay controls if speech arrives early.</p><h3>4. Record, then edit</h3><p>Name the session beside Start recording or in the top bar, or leave it blank for a date and time. You can rename it while recording, from a take’s title or Rename button, or in Export. After recording chooses automatic editing files or Save originals · export later.</p><p>Use Ctrl Shift R to record, Ctrl Shift P to pause/resume, Ctrl Shift M to mute Voice 1, Ctrl Shift B for markers, and Ctrl Shift 1–5 for scenes. Stop to save. Settings → Recording & export format chooses what automatic export creates after you stop. MP4 is the default. Choose MKV or MOV for lossless audio inside video, WebM for the open web, or an audio-only podcast file. Each choice explains its size and compatibility.</p><h3>5. CapCut: keep the tracks separate</h3><p>Keep microphone and desktop sources separate is on by default. In video files, the first track is the full mix. If your editor does not expose the other embedded tracks, import the WAV stems, align everything at the same timeline start, mute the video’s mix, and group/link the clips. Enable WAV editing files or optional audio-specific video copies to choose mic-only or desktop-only audio on each clip instance.</p><h3>Practical limits</h3><p>This is an early desktop build, not a replacement for a thoroughly tested production recorder yet. Windows captures the default playback output. Linux uses PipeWire/PulseAudio output monitoring; Wayland uses your desktop’s screen-sharing picker. SteamOS support targets Desktop Mode; Gaming Mode has not been validated. Hardware routing and long-session performance need testing on your computer. There is no VST hosting or AI voice restoration. Recording is local; no account or upload is required.</p></div>`,
     "QUICK GUIDE",
   );
 }
@@ -1986,7 +2011,7 @@ if (window.take) {
 }
 // Exposed only on a local test page, never in the packaged app.
 if (
-  location.hostname === "127.0.0.1" &&
+  (location.hostname === "127.0.0.1" || window.take?.nativeQa === true) &&
   new URLSearchParams(location.search).has("test")
 )
   window.__studio = {
